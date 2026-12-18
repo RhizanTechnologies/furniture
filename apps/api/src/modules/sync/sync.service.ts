@@ -36,6 +36,24 @@ export class SyncService {
     private readonly inventoryService: InventoryService,
   ) {}
 
+  private async resolveBranchId(requestedBranchId: string | null | undefined, user: any): Promise<string | null> {
+    if (user.role !== UserRole.OWNER) {
+      return user.branchId || null;
+    }
+    if (requestedBranchId) {
+      return requestedBranchId;
+    }
+    if (user.branchId) {
+      return user.branchId;
+    }
+    const defaultBranch = await this.prisma.branch.findFirst({
+      where: { isActive: true },
+      orderBy: { stockMode: 'asc' }, // MAIN_STOCK sorts before BRANCH_STOCK
+      select: { id: true },
+    });
+    return defaultBranch?.id || null;
+  }
+
   async processBatch(dto: SyncBatchDto, user: any): Promise<SyncOperationResult[]> {
     const results: SyncOperationResult[] = [];
     const tempIdMap = new Map<string, string>();
@@ -78,10 +96,7 @@ export class SyncService {
                 syncedNote: 'MERGED_EXISTING_CUSTOMER',
               };
             } else {
-              const branchId =
-                user.role === UserRole.OWNER
-                  ? op.payload.branchId || user.branchId
-                  : user.branchId;
+              const branchId = await this.resolveBranchId(op.payload.branchId, user);
 
               const customerDto = {
                 ...op.payload,
@@ -103,15 +118,14 @@ export class SyncService {
               customerId = tempIdMap.get(customerId)!;
             }
 
-            const branchId =
-              user.role === UserRole.OWNER
-                ? op.payload.branchId || user.branchId
-                : user.branchId;
+            const branchId = await this.resolveBranchId(op.payload.branchId, user);
 
             const orderDto = {
               ...op.payload,
               customerId,
               branchId,
+              totalAgreedPrice: Number(op.payload.totalAgreedPrice),
+              prepaymentAmount: Number(op.payload.prepaymentAmount || 0),
             } as CreateOrderDto;
 
             opResult = await this.ordersService.createOrder(orderDto, user);

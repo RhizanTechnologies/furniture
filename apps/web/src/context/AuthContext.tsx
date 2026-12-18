@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { UserDto, UserRole } from '@furniture/shared';
 import { apiClient, ApiError, AUTH_TOKEN_KEY } from '@/lib/api-client';
+import { syncEngine } from '@/lib/sync-engine';
 
 export interface AuthContextType {
   user: (UserDto & { branch?: any }) | null;
@@ -152,11 +153,53 @@ function findOfflineUser(email: string, pass: string): (UserDto & { branch?: any
   return null;
 }
 
+function getCachedPassword(email?: string | null): string | null {
+  if (!email) return null;
+  const normEmail = email.toLowerCase().trim();
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(CACHED_CREDENTIALS_KEY);
+      if (raw) {
+        const map = JSON.parse(raw);
+        if (map[normEmail]?.pass) return map[normEmail].pass;
+      }
+    } catch {
+      // Ignore parse errors
+    }
+  }
+  return DEFAULT_OFFLINE_PROFILES[normEmail]?.pass || null;
+}
+
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<(UserDto & { branch?: any }) | null>(() => getCachedCurrentUser());
   const [isLoading, setIsLoading] = useState(true);
+
+  const trySilentReauth = async (targetEmail?: string | null): Promise<(UserDto & { branch?: any }) | null> => {
+    const emailToUse = targetEmail || getCachedCurrentUser()?.email;
+    const passToUse = getCachedPassword(emailToUse);
+    if (!emailToUse || !passToUse) return null;
+
+    try {
+      const authResult = await apiClient<{ user: UserDto; token: string }>('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: emailToUse.toLowerCase().trim(), password: passToUse }),
+      });
+      if (authResult?.token && typeof window !== 'undefined') {
+        localStorage.setItem(AUTH_TOKEN_KEY, authResult.token);
+      }
+      const profile = await apiClient<UserDto & { branch?: any }>('/auth/me');
+      setUser(profile);
+      saveCurrentUser(profile);
+      saveUserCredential(emailToUse, passToUse, profile);
+      // Now that we have a real session token, trigger any pending offline sync
+      syncEngine.syncAll();
+      return profile;
+    } catch {
+      return null;
+    }
+  };
 
   const refreshProfile = async () => {
     try {
@@ -166,9 +209,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         saveCurrentUser(profile);
       }
     } catch (err) {
-      // Only reset session if server returns explicit 401 Unauthorized
+      // Only reset session if server returns explicit 401 Unauthorized AND silent re-auth fails
       if (err instanceof ApiError && err.statusCode === 401) {
-        if (typeof window !== 'undefined') {
+        const reauthed = await trySilentReauth();
+        if (!reauthed && typeof window !== 'undefined') {
           localStorage.removeItem(AUTH_TOKEN_KEY);
           setUser(null);
           saveCurrentUser(null);
@@ -197,7 +241,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       } catch (err) {
         if (err instanceof ApiError && err.statusCode === 401) {
-          if (isMounted) {
+          const reauthed = await trySilentReauth();
+          if (!reauthed && isMounted) {
             if (typeof window !== 'undefined') {
               localStorage.removeItem(AUTH_TOKEN_KEY);
             }
@@ -212,18 +257,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
     load();
 
-    // When connection restores, verify/refresh session
+    // When connection restores or sync requests re-auth, verify/refresh session
     const handleOnline = () => {
+      refreshProfile();
+    };
+    const handleAuthRequired = () => {
       refreshProfile();
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('online', handleOnline);
+      window.addEventListener('furniture:auth-required', handleAuthRequired);
     }
 
     return () => {
       isMounted = false;
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', handleOnline);
+        window.removeEventListener('furniture:auth-required', handleAuthRequired);
       }
     };
   }, []);
@@ -260,6 +310,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (offlineUser) {
       setUser(offlineUser);
       saveCurrentUser(offlineUser);
+      saveUserCredential(normEmail, password, offlineUser);
       return;
     }
 

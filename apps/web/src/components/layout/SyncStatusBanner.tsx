@@ -61,6 +61,13 @@ export const SyncStatusBanner: React.FC = () => {
               </span>
             )}
 
+            {/* Failed count badge */}
+            {failedCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 dark:bg-amber-900 dark:text-amber-200 text-[11px] font-semibold">
+                {failedCount} {t('common.failedSync', 'failed — tap Sync Now to retry')}
+              </span>
+            )}
+
             {/* Offline images count badge */}
             {imageCount > 0 && (
               <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200 text-[11px] font-semibold">

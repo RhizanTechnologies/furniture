@@ -150,7 +150,31 @@ export const OrdersPage: React.FC = () => {
     queryKey: ['customers'],
     queryFn: async () => {
       try {
-        return await apiClient<CustomerDto[]>('/customers');
+        const serverCustomers = await apiClient<CustomerDto[]>('/customers');
+        for (const c of serverCustomers) {
+          await db.customers.put({
+            id: c.id,
+            fullName: c.fullName,
+            phone: c.phone,
+            email: c.email,
+            address: c.address,
+            notes: c.notes,
+            branchId: c.branchId,
+            isPendingSync: false,
+            createdAt: c.createdAt,
+            updatedAt: c.updatedAt,
+          });
+        }
+        const pending = await db.customers.filter((c) => c.isPendingSync === true).toArray();
+        return [
+          ...pending.map((p) => ({
+            ...p,
+            ordersCount: 0,
+            totalSpent: 0,
+            outstandingBalance: 0,
+          })),
+          ...serverCustomers,
+        ] as CustomerDto[];
       } catch (e) {
         return (await db.customers.toArray()) as any;
       }
@@ -162,7 +186,21 @@ export const OrdersPage: React.FC = () => {
     queryKey: ['products'],
     queryFn: async () => {
       try {
-        return await apiClient<ProductDto[]>('/products');
+        const serverProducts = await apiClient<ProductDto[]>('/products');
+        for (const p of serverProducts) {
+          await db.products.put({
+            id: p.id,
+            name: p.name,
+            sku: p.sku,
+            category: p.category,
+            basePrice: p.basePrice,
+            description: p.description,
+            isActive: p.isActive,
+            images: p.images,
+            createdAt: p.createdAt,
+          });
+        }
+        return serverProducts;
       } catch (e) {
         return (await db.products.toArray()) as any;
       }

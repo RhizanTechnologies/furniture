@@ -18,7 +18,16 @@ export class OrdersService {
   constructor(private readonly prisma: PrismaService) {}
 
   async createOrder(dto: CreateOrderDto, user: any): Promise<OrderDto> {
-    const branchId = user.role === UserRole.OWNER ? dto.branchId || user.branchId : user.branchId;
+    let branchId = user.role === UserRole.OWNER ? dto.branchId || user.branchId : user.branchId;
+
+    if (!branchId && user.role === UserRole.OWNER) {
+      const defaultBranch = await this.prisma.branch.findFirst({
+        where: { isActive: true },
+        orderBy: { stockMode: 'asc' },
+        select: { id: true },
+      });
+      branchId = defaultBranch?.id || null;
+    }
 
     if (!branchId) {
       throw new BadRequestException('Branch ID is required to create an order');

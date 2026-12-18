@@ -26,6 +26,13 @@ class SyncEngine {
 
   constructor() {
     if (typeof window !== 'undefined') {
+      // Recover any items left in SYNCING state from a previous interrupted session
+      this.recoverStuckItems().then(() => {
+        if (navigator.onLine && !this.isSyncing) {
+          this.syncAll();
+        }
+      });
+
       window.addEventListener('online', () => {
         this.notify();
         this.syncAll();
@@ -41,6 +48,32 @@ class SyncEngine {
           this.syncAll();
         }
       }, 30000);
+    }
+  }
+
+  private async recoverStuckItems(): Promise<void> {
+    try {
+      const stuckOutbox = await db.outbox.where('status').equals('SYNCING').toArray();
+      if (stuckOutbox.length > 0) {
+        await db.transaction('rw', db.outbox, async () => {
+          for (const item of stuckOutbox) {
+            await db.outbox.update(item.id, { status: 'PENDING' });
+          }
+        });
+      }
+      const stuckImages = await db.offlineImages.where('status').equals('UPLOADING').toArray();
+      if (stuckImages.length > 0) {
+        await db.transaction('rw', db.offlineImages, async () => {
+          for (const img of stuckImages) {
+            await db.offlineImages.update(img.id, { status: 'PENDING' });
+          }
+        });
+      }
+      if (stuckOutbox.length > 0 || stuckImages.length > 0) {
+        await this.notify();
+      }
+    } catch {
+      // Ignore recovery errors during initialization
     }
   }
 
@@ -153,7 +186,7 @@ class SyncEngine {
   /**
    * Execute full synchronization against backend
    */
-  public async syncAll(): Promise<{
+  public async syncAll(forceRetryFailed = false): Promise<{
     success: boolean;
     synced: number;
     conflicts: number;
@@ -167,7 +200,7 @@ class SyncEngine {
       return { success: false, synced: 0, conflicts: 0, failed: 0 };
     }
 
-    this.activeSyncPromise = this.executeSyncAll();
+    this.activeSyncPromise = this.executeSyncAll(forceRetryFailed);
     try {
       return await this.activeSyncPromise;
     } finally {
@@ -175,7 +208,7 @@ class SyncEngine {
     }
   }
 
-  private async executeSyncAll(): Promise<{
+  private async executeSyncAll(forceRetryFailed = false): Promise<{
     success: boolean;
     synced: number;
     conflicts: number;
@@ -189,16 +222,24 @@ class SyncEngine {
     let failed = 0;
 
     try {
-      // 1. Fetch pending and retryable outbox items ordered chronologically
+      // 1. Recover any stale SYNCING items and fetch pending/retryable outbox items ordered chronologically
       const outboxItems = await db.outbox
-        .filter((item) => item.status === 'PENDING' || (item.status === 'FAILED' && item.retryCount < 5))
+        .filter(
+          (item) =>
+            item.status === 'PENDING' ||
+            item.status === 'SYNCING' ||
+            (item.status === 'FAILED' && (forceRetryFailed || item.retryCount < 5)),
+        )
         .sortBy('createdAt');
 
       if (outboxItems.length > 0) {
         // Mark all picked items as SYNCING
         await db.transaction('rw', db.outbox, async () => {
           for (const item of outboxItems) {
-            await db.outbox.update(item.id, { status: 'SYNCING' });
+            await db.outbox.update(item.id, {
+              status: 'SYNCING',
+              ...(forceRetryFailed && item.status === 'FAILED' ? { retryCount: 0 } : {}),
+            });
           }
         });
 
@@ -239,7 +280,7 @@ class SyncEngine {
                 status: 'COMPLETED',
                 lastError: undefined,
               });
-              // Update local state to confirmed
+              // Update local state to confirmed & resolve any dependent temp IDs
               await this.reconcileLocalRecord(outboxItem.entityType, res.result, outboxItem.tempEntityId);
             } else if (res.status === 'CONFLICT') {
               conflicts++;
@@ -258,17 +299,21 @@ class SyncEngine {
             }
           }
         } catch (networkOrServerError: any) {
-          // In case of full network interruption during sync, reset status to PENDING
+          const isAuthError = networkOrServerError?.statusCode === 401;
+          // In case of full network interruption or 401 during sync, reset status to PENDING
           // so next cycle will retry idempotently with the same clientMutationIds
           await db.transaction('rw', db.outbox, async () => {
             for (const item of outboxItems) {
               await db.outbox.update(item.id, {
                 status: 'PENDING',
-                retryCount: item.retryCount + 1,
+                retryCount: isAuthError ? item.retryCount : item.retryCount + 1,
                 lastError: networkOrServerError.message,
               });
             }
           });
+          if (isAuthError && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('furniture:auth-required'));
+          }
         }
       }
 
@@ -315,6 +360,10 @@ class SyncEngine {
         value: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       });
+
+      if (synced > 0 && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('furniture:synced', { detail: { synced } }));
+      }
     } finally {
       this.isSyncing = false;
       await this.notify();
@@ -436,6 +485,19 @@ class SyncEngine {
     if (entityType === 'CUSTOMER') {
       if (tempEntityId && tempEntityId !== serverResult.id) {
         await db.customers.delete(tempEntityId);
+        // Rewrite any queued orders or local orders referencing the temporary customer ID
+        const pendingOrders = await db.outbox
+          .filter((o) => o.entityType === 'ORDER' && o.payload?.customerId === tempEntityId)
+          .toArray();
+        for (const o of pendingOrders) {
+          await db.outbox.update(o.id, {
+            payload: { ...o.payload, customerId: serverResult.id },
+          });
+        }
+        const localOrders = await db.orders.where('customerId').equals(tempEntityId).toArray();
+        for (const lo of localOrders) {
+          await db.orders.update(lo.id, { customerId: serverResult.id });
+        }
       }
       await db.customers.put({
         ...serverResult,
@@ -444,7 +506,31 @@ class SyncEngine {
     } else if (entityType === 'ORDER') {
       if (tempEntityId && tempEntityId !== serverResult.id) {
         await db.orders.delete(tempEntityId);
+        // Rewrite any queued payments/stage-advances/consumptions referencing the temporary order ID
+        const dependentOutbox = await db.outbox
+          .filter(
+            (o) =>
+              (o.entityType === 'PAYMENT' ||
+                o.entityType === 'ORDER_STAGE_ADVANCE' ||
+                o.entityType === 'MATERIAL_CONSUMPTION') &&
+              o.payload?.orderId === tempEntityId,
+          )
+          .toArray();
+        for (const dep of dependentOutbox) {
+          await db.outbox.update(dep.id, {
+            payload: { ...dep.payload, orderId: serverResult.id },
+          });
+        }
+        const localPayments = await db.payments.where('orderId').equals(tempEntityId).toArray();
+        for (const lp of localPayments) {
+          await db.payments.update(lp.id, { orderId: serverResult.id });
+        }
       }
+      await db.orders.put({
+        ...serverResult,
+        isPendingSync: false,
+      });
+    } else if (entityType === 'ORDER_STAGE_ADVANCE') {
       await db.orders.put({
         ...serverResult,
         isPendingSync: false,

@@ -15,7 +15,9 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { RecordPaymentModal } from './RecordPaymentModal';
-import { apiClient } from '@/lib/api-client';
+import { apiClient, ApiError } from '@/lib/api-client';
+import { db } from '@/lib/db';
+import { syncEngine } from '@/lib/sync-engine';
 import { formatCurrency } from '@/lib/utils';
 import { useLanguage } from '@/context/LanguageContext';
 import {
@@ -127,17 +129,48 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   if (!order) return null;
 
-  const handleStageTransition = () => {
+  const handleStageTransition = async () => {
     if (!targetStageId) return;
-    stageMutation.mutate({
+    const payload = {
+      orderId: order.id,
       toStageId: targetStageId,
       notes: transitionNotes || undefined,
-    });
+    };
+
+    const queueOfflineStageAdvance = async () => {
+      await syncEngine.enqueueMutation({
+        entityType: 'ORDER_STAGE_ADVANCE',
+        action: 'UPDATE',
+        payload,
+      });
+      await db.orders.update(order.id, { currentStageId: targetStageId });
+      queryClient.invalidateQueries({ queryKey: ['orders'] });
+      queryClient.invalidateQueries({ queryKey: ['order', order.id] });
+      setTargetStageId('');
+      setTransitionNotes('');
+      setTransitionError(null);
+    };
+
+    if (!navigator.onLine || order.id.startsWith('temp-')) {
+      await queueOfflineStageAdvance();
+      return;
+    }
+
+    try {
+      await stageMutation.mutateAsync({
+        toStageId: targetStageId,
+        notes: transitionNotes || undefined,
+      });
+    } catch (err: any) {
+      if (!(err instanceof ApiError)) {
+        await queueOfflineStageAdvance();
+      }
+    }
   };
 
   const selectedMaterial = materials.find((m) => m.id === selectedMaterialId);
 
-  const handleRecordConsumption = (e: React.FormEvent) => {
+  const handleRecordConsumption = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedMaterialId || consumeQty <= 0) {
       setConsumeError('Please select a material and enter a positive quantity.');
@@ -149,12 +182,41 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       );
       return;
     }
-    consumptionMutation.mutate({
+
+    const payload: CreateMaterialConsumptionDto = {
       orderId: order.id,
       rawMaterialId: selectedMaterialId,
       consumedQuantity: consumeQty,
       notes: consumeNotes.trim() || undefined,
-    });
+    };
+
+    const queueOfflineConsumption = async () => {
+      await syncEngine.enqueueMutation({
+        entityType: 'MATERIAL_CONSUMPTION',
+        action: 'CONSUME',
+        payload,
+      });
+      queryClient.invalidateQueries({ queryKey: ['order-costing', order.id] });
+      queryClient.invalidateQueries({ queryKey: ['raw-materials'] });
+      setIsConsumeOpen(false);
+      setSelectedMaterialId('');
+      setConsumeQty(1);
+      setConsumeNotes('');
+      setConsumeError(null);
+    };
+
+    if (!navigator.onLine || order.id.startsWith('temp-')) {
+      await queueOfflineConsumption();
+      return;
+    }
+
+    try {
+      await consumptionMutation.mutateAsync(payload);
+    } catch (err: any) {
+      if (!(err instanceof ApiError)) {
+        await queueOfflineConsumption();
+      }
+    }
   };
 
   const isFullyPaid = order.outstandingBalance <= 0;

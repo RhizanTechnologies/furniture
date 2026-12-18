@@ -41,7 +41,7 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const syncNow = useCallback(async () => {
-    await syncEngine.syncAll();
+    await syncEngine.syncAll(true);
   }, []);
 
   const retryMutation = useCallback(async (id: string) => {
