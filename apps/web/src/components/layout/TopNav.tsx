@@ -122,7 +122,7 @@ export const TopNav: React.FC = () => {
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-wood-200/80 bg-white/95 dark:bg-stone-900/95 backdrop-blur-md shadow-[0_1px_3px_rgba(44,30,15,0.03)] transition-colors">
-      <div className="container mx-auto px-3 sm:px-6 lg:px-8 flex h-16 items-center justify-between gap-2 sm:gap-4 max-w-7xl">
+      <div className="container mx-auto px-4 sm:px-6 lg:px-8 flex h-16 items-center justify-between gap-3 max-w-7xl">
         {/* Left: Brand Identity */}
         <Link to="/" className="flex items-center space-x-2 font-bold tracking-tight text-wood-900 group shrink-0 select-none">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-wood-700 text-wood-50 shadow-xs ring-1 ring-wood-600/50">
@@ -131,13 +131,13 @@ export const TopNav: React.FC = () => {
           <span className="text-base sm:text-lg font-bold tracking-tight text-wood-950 leading-tight">
             Furniture ERP
           </span>
-          <Badge variant="wood" className="ml-1 text-[10px] uppercase tracking-wider hidden sm:inline-flex">
+          <Badge variant="wood" className="ml-1 text-[10px] uppercase tracking-wider hidden 2xl:inline-flex">
             {isOwner ? t('nav.ownerConsole', 'Owner Console') : t('nav.branchConsole', 'Branch Console')}
           </Badge>
         </Link>
 
         {/* Center: Desktop Navigation Bar */}
-        <nav className="hidden lg:flex items-center space-x-1 xl:space-x-1.5 text-xs font-medium shrink min-w-0">
+        <nav className="hidden lg:flex items-center space-x-1 xl:space-x-1.5 text-xs font-medium min-w-0">
           {primaryLinks.map((link) => {
             const Icon = link.icon;
             const isActive = location.pathname === link.to;
@@ -145,14 +145,14 @@ export const TopNav: React.FC = () => {
               <Link
                 key={link.to}
                 to={link.to}
-                className={`flex items-center space-x-1 xl:space-x-1.5 px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
+                className={`flex items-center space-x-1.5 px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
                   isActive
                     ? 'bg-wood-800 text-white shadow-xs'
                     : 'text-stone-600 hover:text-stone-950 hover:bg-wood-100/70'
                 }`}
               >
                 <Icon className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-amber-200' : 'text-stone-500'}`} />
-                <span className="truncate max-w-[105px] xl:max-w-none">{link.label}</span>
+                <span>{link.label}</span>
               </Link>
             );
           })}
@@ -163,14 +163,14 @@ export const TopNav: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsOperationsOpen(!isOperationsOpen)}
-                className={`flex items-center space-x-1 xl:space-x-1.5 px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
+                className={`flex items-center space-x-1.5 px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
                   isOperationsActive
                     ? 'bg-wood-800 text-white shadow-xs'
                     : 'text-stone-600 hover:text-stone-950 hover:bg-wood-100/70'
                 }`}
               >
                 <Layers className={`h-3.5 w-3.5 shrink-0 ${isOperationsActive ? 'text-amber-200' : 'text-stone-500'}`} />
-                <span className="truncate max-w-[95px] xl:max-w-none">{t('common.centralOperations', 'Operations')}</span>
+                <span>{t('nav.more', 'More')}</span>
                 <ChevronDown
                   className={`h-3 w-3 ml-0.5 shrink-0 transition-transform duration-200 ${
                     isOperationsOpen ? 'rotate-180' : ''
@@ -256,11 +256,11 @@ export const TopNav: React.FC = () => {
                 {getInitials(user.fullName)}
               </div>
               <div className="hidden xl:flex flex-col text-left shrink-0">
-                <span className="text-xs font-bold text-stone-900 leading-none truncate max-w-[120px]">
-                  {user.fullName}
+                <span className="text-xs font-bold text-stone-900 leading-none truncate max-w-[130px]">
+                  {user.fullName?.replace(/\s*\([^)]*\)\s*$/, '')}
                 </span>
                 <span className="text-[10px] text-wood-700 font-medium capitalize leading-tight mt-0.5">
-                  {user.role?.toLowerCase() || 'staff'}
+                  {user.role?.toLowerCase().replace('_', ' ') || 'staff'}
                 </span>
               </div>
               <Button
